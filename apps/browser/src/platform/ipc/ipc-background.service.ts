@@ -88,8 +88,10 @@ export class IpcBackgroundService extends IpcService {
       });
 
       if (!this.platformUtilsService.isSafari()) {
+        // Not initialized, so that it does not try to connect to the desktop app every ten seconds.
+        // Only biometric unlock uses it, and the desktop app cannot log in to an account of the
+        // local vault to unlock it. Sending fails as when the desktop app is not running.
         this.desktopTransport = new DesktopIpcTransport(this.client, this.logService, receive);
-        this.desktopTransport.init();
       }
     } catch (e) {
       this.logService.error("[IPC] Initialization failed", e);
