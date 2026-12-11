@@ -4,7 +4,7 @@
  */
 import { pbkdf2Sync } from "node:crypto";
 
-import { mock } from "jest-mock-extended";
+import { mock, MockProxy } from "jest-mock-extended";
 import { of } from "rxjs";
 
 import { DefaultRegistrationFinishService } from "@bitwarden/angular/auth/registration/registration-finish/default-registration-finish.service";
@@ -40,6 +40,7 @@ import {
   UserId as SdkUserId,
   WasmStateBridge,
 } from "@bitwarden/sdk-internal";
+import { UserCryptoDialogService, UserKeyRotationService } from "@bitwarden/user-crypto-management";
 
 // Accounts that the SDK can unlock, with their keys: the ones that upstream tests the SDK with.
 // eslint-disable-next-line no-restricted-imports
@@ -864,6 +865,187 @@ describe("the Bitwarden SDK registering an account on a local vault", () => {
     const files = [...fileSystem.files.values()].map(utf8Decode).join();
     expect(files).not.toContain(NAME);
     expect(files).not.toContain(MASTER_PASSWORD);
+    expect(logged).toEqual([]);
+  }, 60_000);
+});
+
+/**
+ * Rotating the user key of an account of encryption version 2, which the app has the SDK do, as
+ * the web vault does (`UserKeyRotationService` of `@bitwarden/user-crypto-management`). The SDK
+ * syncs, asks what else the key is shared with, and sends the new key, the keys of the account and
+ * every item and folder encrypted with it, which the local server takes in place of what it had.
+ */
+describe("the Bitwarden SDK rotating the user key of an account on a local vault", () => {
+  const NEW_MASTER_PASSWORD = "the new master password of the account";
+  const FOLDER_NAME = "The name of the folder";
+  const nativeFetch = globalThis.fetch;
+  const disposed: PasswordManagerClient[] = [];
+  let server: LocalServer;
+  let logged: string[];
+
+  beforeEach(() => {
+    logged = [];
+    server = new LocalServer(
+      new InMemoryLocalVaultFileSystem(),
+      DEVICE_ID,
+      { name: "chrome", type: DeviceType.ChromeExtension },
+      () => new Date(),
+      (_, message) => logged.push(message),
+    );
+    installLocalFetch((request) => server.handle(request));
+  });
+
+  afterEach(() => {
+    globalThis.fetch = nativeFetch;
+    disposed.splice(0).forEach((sdk) => sdk.free());
+  });
+
+  function newSdk(token = ""): PasswordManagerClient {
+    const sdk = new PasswordManagerClient(
+      { get_access_token: async () => token },
+      {
+        apiUrl: `${LOCAL_VAULT_URLS.base}/api`,
+        identityUrl: `${LOCAL_VAULT_URLS.base}/identity`,
+        userAgent: "local-vault",
+      },
+      new ManagedSettingsClient(),
+    );
+    disposed.push(sdk);
+    return sdk;
+  }
+
+  /** Registers an account of encryption version 2 with the SDK, as the extension does. */
+  async function register(): Promise<void> {
+    const sdkService = mock<SdkService>();
+    sdkService.client$ = of(newSdk());
+    await new DefaultRegistrationFinishService(sdkService).finishRegistration(EMAIL, {
+      newPassword: MASTER_PASSWORD,
+      newPasswordHint: "hint",
+      kdfConfig: new PBKDF2KdfConfig(600_000),
+      salt: EMAIL,
+    } as PasswordInputResult);
+  }
+
+  /**
+   * Logs in to the account with the master password, and unlocks it with what the local server
+   * returns, with the state that the app keeps for the SDK.
+   */
+  async function logInAndUnlock(
+    password: string,
+  ): Promise<{ sdk: PasswordManagerClient; userId: UserId; token: string }> {
+    const prelogin = await newSdk().auth().login().get_password_prelogin(EMAIL);
+    const login = await logIn(server, serverPasswordHash(prelogin.salt, password, prelogin.kdf));
+    expect(login.code).toBe(200);
+    const response = new IdentityTokenResponse(JSON.parse(login.body!));
+    const userId: UserId = decodeJwtTokenToJson(response.accessToken).sub;
+    const sdk = newSdk(response.accessToken);
+    const accountCryptographicState =
+      response.accountKeysResponseModel!.toWrappedAccountCryptographicState();
+    const unlock = response
+      .userDecryptionOptions!.masterPasswordUnlock!.toMasterPasswordUnlockData()
+      .toSdk();
+    const state = new Map<string, unknown>([
+      ["kdf_config", prelogin.kdf],
+      ["masterpassword_unlock_data", unlock],
+      ["account_cryptographic_state", accountCryptographicState],
+    ]);
+    sdk.km_state_bridge().register_bridge_impl(stateBridge(state));
+    await sdk.crypto().initialize_user_crypto({
+      userId: asUuid<SdkUserId>(userId),
+      kdfParams: prelogin.kdf,
+      email: EMAIL,
+      accountCryptographicState,
+      method: { masterPasswordUnlock: { password, master_password_unlock: unlock } },
+    });
+    return { sdk, userId, token: response.accessToken };
+  }
+
+  /** Saves an item in a folder, which only the client can read. */
+  async function saveItemInFolder(
+    sdk: PasswordManagerClient,
+    userId: UserId,
+    token: string,
+  ): Promise<void> {
+    const folder = sdk.vault().folders().encrypt({
+      id: undefined,
+      name: FOLDER_NAME,
+      revisionDate: new Date().toISOString(),
+    });
+    const saved = await request(server, "POST", "folders", { token, json: { name: folder.name } });
+    expect(saved.code).toBe(200);
+    const userClient = mock<SdkService>();
+    userClient.userClient$.mockReturnValue(of(new Rc(sdk)));
+    const view = new CipherView();
+    view.type = CipherType.Login;
+    view.name = NAME;
+    view.folderId = JSON.parse(saved.body!).id;
+    await new DefaultCipherSdkService(userClient, mock<LogService>()).createWithServer(
+      view,
+      userId,
+    );
+  }
+
+  /** The service of upstream that has the SDK rotate the key, for an account with the SDK. */
+  function rotationService(sdk: PasswordManagerClient): {
+    service: UserKeyRotationService;
+    dialogService: MockProxy<UserCryptoDialogService>;
+  } {
+    const sdkService = mock<SdkService>();
+    sdkService.userClient$.mockReturnValue(of(new Rc(sdk)));
+    const dialogService = mock<UserCryptoDialogService>();
+    dialogService.verifyTrust.mockResolvedValue({
+      wasTrustDenied: false,
+      trustedOrganizationPublicKeys: [],
+      trustedEmergencyAccessUserPublicKeys: [],
+    });
+    const service = new UserKeyRotationService(sdkService, mock<LogService>(), dialogService);
+    return { service, dialogService };
+  }
+
+  /** The names of the item and of the folder that the vault has, as the SDK decrypts them. */
+  async function decryptedNames(
+    sdk: PasswordManagerClient,
+    token: string,
+  ): Promise<{ item: string; folder: string }> {
+    const sync = JSON.parse((await request(server, "GET", "sync", { token })).body!);
+    const [cipher] = sync.ciphers.map(
+      (cipher: unknown) => new Cipher(new CipherData(new CipherResponse(cipher))),
+    );
+    const [folder] = sync.folders;
+    return {
+      item: (await sdk.vault().ciphers().decrypt(cipher.toSdkCipher())).name,
+      folder: sdk.vault().folders().decrypt(folder).name,
+    };
+  }
+
+  it("rotates it along with the master password, which then unlocks the new key", async () => {
+    await register();
+    const before = await logInAndUnlock(MASTER_PASSWORD);
+    await saveItemInFolder(before.sdk, before.userId, before.token);
+    const { service, dialogService } = rotationService(before.sdk);
+
+    const rotated = await service.changePasswordAndRotateUserKey(
+      MASTER_PASSWORD,
+      NEW_MASTER_PASSWORD,
+      "new hint",
+      before.userId,
+    );
+
+    expect(rotated).toBe(true);
+    // No organization or emergency access has the key, which the user would have to trust.
+    expect(dialogService.verifyTrust).toHaveBeenCalledWith([], []);
+    // The token from before is refused, which logs a client that has the key before out.
+    expect((await request(server, "GET", "sync", { token: before.token })).code).toBe(401);
+    const prelogin = await newSdk().auth().login().get_password_prelogin(EMAIL);
+    const oldHash = serverPasswordHash(prelogin.salt, MASTER_PASSWORD, prelogin.kdf);
+    expect((await logIn(server, oldHash)).code).toBe(400);
+    const after = await logInAndUnlock(NEW_MASTER_PASSWORD);
+    expect(await decryptedNames(after.sdk, after.token)).toEqual({
+      item: NAME,
+      folder: FOLDER_NAME,
+    });
+    const sync = JSON.parse((await request(server, "GET", "sync", { token: after.token })).body!);
+    expect(sync.profile.masterPasswordHint).toBe("new hint");
     expect(logged).toEqual([]);
   }, 60_000);
 });

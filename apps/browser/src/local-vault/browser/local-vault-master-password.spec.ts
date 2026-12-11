@@ -78,6 +78,7 @@ import {
   PureCrypto,
   WrappedAccountCryptographicState,
 } from "@bitwarden/sdk-internal";
+import { UserKeyRotationServiceAbstraction } from "@bitwarden/user-crypto-management";
 
 // An account that the SDK can unlock, with its keys: the one that upstream tests the SDK with.
 // eslint-disable-next-line no-restricted-imports
@@ -770,6 +771,12 @@ class Extension implements Client {
         { provide: InternalMasterPasswordServiceAbstraction, useValue: masterPasswordService },
         { provide: MasterPasswordUnlockService, useValue: this.masterPasswordUnlockService },
         { provide: SyncService, useValue: syncService },
+        // What has the SDK rotate the key of an account of encryption version 2, which this one
+        // is not.
+        {
+          provide: UserKeyRotationServiceAbstraction,
+          useValue: mock<UserKeyRotationServiceAbstraction>(),
+        },
       ],
     });
     this.userKeyRotationService = runInInjectionContext(
