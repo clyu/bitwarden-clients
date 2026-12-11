@@ -12,13 +12,19 @@ import {
   PasswordInputResult,
 } from "@bitwarden/auth/angular";
 import { Account, AccountService } from "@bitwarden/common/auth/abstractions/account.service";
-import { LogoutService } from "@bitwarden/common/auth/logout";
+import { LogoutReason, LogoutService } from "@bitwarden/common/auth/logout";
 import { ErrorResponse } from "@bitwarden/common/models/response/error.response";
 import { I18nService } from "@bitwarden/common/platform/abstractions/i18n.service";
 import { LogService } from "@bitwarden/common/platform/abstractions/log.service";
 import { ValidationService } from "@bitwarden/common/platform/abstractions/validation.service";
 import { SyncService } from "@bitwarden/common/platform/sync";
-import { CalloutModule, ToastService, TypographyModule } from "@bitwarden/components";
+import {
+  CalloutModule,
+  DialogService,
+  LinkModule,
+  ToastService,
+  TypographyModule,
+} from "@bitwarden/components";
 import { I18nPipe } from "@bitwarden/ui-common";
 
 import { PopOutComponent } from "../../platform/popup/components/pop-out.component";
@@ -27,6 +33,7 @@ import { PopupPageComponent } from "../../platform/popup/layout/popup-page.compo
 
 import { keepAtTop } from "./keep-at-top";
 import { provideLocalVaultHintText } from "./local-vault-hint-text";
+import { LocalVaultKeyRotationDialogComponent } from "./local-vault-key-rotation-dialog.component";
 import {
   isRefusedForAChangedVault,
   LocalVaultUserKeyRotationService,
@@ -48,6 +55,11 @@ import {
  * everything that it encrypts is encrypted again with the new one
  * (`LocalVaultUserKeyRotationService`).
  *
+ * The key of an account of encryption version 2 can also be rotated alone, keeping the master
+ * password, in a dialog that asks for it (`LocalVaultKeyRotationDialogComponent`), which the web
+ * vault has on its page of keys, for such an account only. That is what locks out whoever had the
+ * user key itself, such as from a device that was unlocked.
+ *
  * What the form says about the master password hint is that of the local vault
  * (`provideLocalVaultHintText`).
  */
@@ -59,6 +71,7 @@ import {
     CalloutModule,
     I18nPipe,
     InputPasswordComponent,
+    LinkModule,
     PopOutComponent,
     PopupHeaderComponent,
     PopupPageComponent,
@@ -77,6 +90,7 @@ export class LocalVaultChangePasswordComponent implements OnInit {
   private readonly validationService = inject(ValidationService);
   private readonly i18nService = inject(I18nService);
   private readonly logService = inject(LogService);
+  private readonly dialogService = inject(DialogService);
 
   protected readonly inputPasswordFlow =
     InputPasswordFlow.ChangePasswordWithOptionalUserKeyRotation;
@@ -84,6 +98,8 @@ export class LocalVaultChangePasswordComponent implements OnInit {
   protected readonly submitting = signal(false);
   /** The account whose master password is changed, once it has synced. */
   protected readonly account = signal<Account | null>(null);
+  /** Whether the encryption key of the account can be rotated alone, keeping the master password. */
+  protected readonly canRotateKeepingMasterPassword = signal(false);
 
   constructor() {
     keepAtTop();
@@ -98,6 +114,11 @@ export class LocalVaultChangePasswordComponent implements OnInit {
     // change would be refused. A sync that fails leaves the settings that the app has.
     await this.syncService.fullSync(false);
     this.account.set(account);
+    if (account != null) {
+      this.canRotateKeepingMasterPassword.set(
+        await this.userKeyRotationService.canRotateKeepingMasterPassword(account.id),
+      );
+    }
     this.loading.set(false);
   }
 
@@ -122,12 +143,7 @@ export class LocalVaultChangePasswordComponent implements OnInit {
       });
       // As upstream. The new security stamp would log the account out at its next sync anyway,
       // as it does on the other devices.
-      await this.logoutService.logout(account.id, "passwordChanged");
-      if (this.changePasswordService.shouldNavigateToRoot()) {
-        // The next account that is logged in, or the login page.
-        await this.router.navigate(["/"]);
-      }
-      this.changePasswordService.closeBrowserExtensionPopout?.();
+      await this.logOut(account, "passwordChanged");
     } catch (error) {
       this.logService.error(error);
       if (error instanceof InvalidCurrentPasswordError) {
@@ -155,6 +171,32 @@ export class LocalVaultChangePasswordComponent implements OnInit {
     } finally {
       this.submitting.set(false);
     }
+  }
+
+  /**
+   * Rotates the encryption key alone, keeping the master password, in the dialog that asks for it,
+   * and logs out once the key is rotated, as the web vault does: the extension still has the key
+   * before, and the new security stamp would log the account out at its next sync anyway.
+   */
+  protected async rotateKeepingMasterPassword() {
+    const account = this.account();
+    if (account == null) {
+      return;
+    }
+    const dialog = LocalVaultKeyRotationDialogComponent.open(this.dialogService);
+    if ((await firstValueFrom(dialog.closed)) === true) {
+      await this.logOut(account, "userKeyRotation");
+    }
+  }
+
+  /** Logs the account out, to be logged in to again, as upstream does after such a change. */
+  private async logOut(account: Account, reason: LogoutReason) {
+    await this.logoutService.logout(account.id, reason);
+    if (this.changePasswordService.shouldNavigateToRoot()) {
+      // The next account that is logged in, or the login page.
+      await this.router.navigate(["/"]);
+    }
+    this.changePasswordService.closeBrowserExtensionPopout?.();
   }
 
   /**

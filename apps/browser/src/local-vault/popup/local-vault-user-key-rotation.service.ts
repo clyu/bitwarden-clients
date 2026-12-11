@@ -69,6 +69,11 @@ export class UndecryptableItemsError extends Error {
   }
 }
 
+/** Returns `true` if the user key is of encryption version 1 (AES-CBC with HMAC). */
+function isOfVersion1(userKey: UserKey): boolean {
+  return userKey.inner().type === EncryptionType.AesCbc256_HmacSha256_B64;
+}
+
 /**
  * Rotates the user key of the account along with its master password, which upstream does in the
  * web vault only (`UserKeyRotationService` of `apps/web`), which does not exist here. It does what
@@ -79,6 +84,9 @@ export class UndecryptableItemsError extends Error {
  * of `@bitwarden/user-crypto-management`, which the extension has): the SDK syncs, and sends the
  * same request as below, with the key for signing of the account encrypted with the new key as
  * well. The rest of this is what the web vault does for an account of version 1.
+ *
+ * The SDK also rotates the key of an account of version 2 alone, keeping the master password, as
+ * the web vault has it do on its page of keys, which offers that for such an account only.
  *
  * A new user key is made, with which the private key of the account is encrypted again, and every
  * item and folder, by the services of upstream (`getRotatedData`). The new key is encrypted with
@@ -118,21 +126,8 @@ export class LocalVaultUserKeyRotationService {
     // An empty hint is one.
     assertNonNullish(newPasswordHint, "newPasswordHint", context);
 
-    if (!(await this.masterPasswordUnlockService.proofOfDecryption(currentPassword, userId))) {
-      throw new InvalidCurrentPasswordError();
-    }
-    // As the web vault does. The local server refuses a rotation without every item and folder
-    // of the vault, and with an item that changed since the client received it.
-    await this.syncService.fullSync(true);
-    // An item that cannot be decrypted cannot be encrypted again, which `getRotatedData` fails
-    // for. One that a device that did not have an earlier rotation yet wrote is such an item.
-    const undecryptable = await firstValueFrom(this.cipherService.failedToDecryptCiphers$(userId));
-    if ((undecryptable?.length ?? 0) > 0) {
-      throw new UndecryptableItemsError();
-    }
-
-    const userKey = await firstValueFromOrThrow(this.keyService.userKey$(userId), "userKey");
-    if (userKey.inner().type !== EncryptionType.AesCbc256_HmacSha256_B64) {
+    const userKey = await this.checkBeforeRotation(currentPassword, userId);
+    if (!isOfVersion1(userKey)) {
       const rotated = await this.sdkUserKeyRotationService.changePasswordAndRotateUserKey(
         currentPassword,
         newPassword,
@@ -212,5 +207,65 @@ export class LocalVaultUserKeyRotationService {
       },
     };
     await this.apiService.send("POST", ROTATE_USER_ACCOUNT_KEYS_PATH, rotation, userId, false);
+  }
+
+  /**
+   * Returns `true` if the user key of the account is rotated without a change of its master
+   * password: that of an account of encryption version 2 is.
+   */
+  async canRotateKeepingMasterPassword(userId: UserId): Promise<boolean> {
+    const userKey = await firstValueFrom(this.keyService.userKey$(userId));
+    return userKey != null && !isOfVersion1(userKey);
+  }
+
+  /**
+   * Rotates the user key of an account of encryption version 2, and keeps the master password,
+   * which unlocks the new key, as the web vault does on its page of keys
+   * (`KeyRotationDialogService`): the SDK makes the new key, encrypts with it again what the key
+   * before encrypted, and sends it all to the local server at once
+   * (`POST accounts/key-management/rotate-user-keys`). Throws `InvalidCurrentPasswordError` if the
+   * master password is wrong, `UndecryptableItemsError` if an item cannot be decrypted, and the
+   * error of the SDK if it fails to rotate the key.
+   */
+  async rotateUserKeyKeepingMasterPassword(masterPassword: string, userId: UserId): Promise<void> {
+    const userKey = await this.checkBeforeRotation(masterPassword, userId);
+    if (isOfVersion1(userKey)) {
+      throw new Error(
+        "The encryption key of this account is only rotated along with its master password.",
+      );
+    }
+    const rotated = await this.sdkUserKeyRotationService.rotateUserKey(
+      { Password: { password: masterPassword } },
+      "Skip",
+      userId,
+    );
+    if (!rotated) {
+      throw new Error("The encryption key could not be rotated.");
+    }
+  }
+
+  /**
+   * Checks the current master password, syncs and checks that every item can be decrypted, before
+   * the user key is rotated, and returns the user key. Throws `InvalidCurrentPasswordError` or
+   * `UndecryptableItemsError` if not.
+   */
+  private async checkBeforeRotation(currentPassword: string, userId: UserId): Promise<UserKey> {
+    if (!(await this.masterPasswordUnlockService.proofOfDecryption(currentPassword, userId))) {
+      throw new InvalidCurrentPasswordError();
+    }
+    // As the web vault does. The local server refuses a rotation without every item and folder
+    // of the vault, and with an item that changed since the client received it.
+    await this.syncService.fullSync(true);
+    // An item that cannot be decrypted cannot be encrypted again, which `getRotatedData` and the
+    // SDK fail for. One that a device that did not have an earlier rotation yet wrote is such an
+    // item. `failedToDecryptCiphers$` emits nothing until the items were decrypted, which the
+    // popup leaves to the background (`ForegroundCipherService`). They are decrypted here, as
+    // this would otherwise wait forever if the background failed to.
+    await this.cipherService.getAllDecrypted(userId);
+    const undecryptable = await firstValueFrom(this.cipherService.failedToDecryptCiphers$(userId));
+    if ((undecryptable?.length ?? 0) > 0) {
+      throw new UndecryptableItemsError();
+    }
+    return await firstValueFromOrThrow(this.keyService.userKey$(userId), "userKey");
   }
 }

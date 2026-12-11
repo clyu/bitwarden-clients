@@ -142,6 +142,21 @@ key, which the local server records in place of that of the key before. The exte
 out, as for version 1. When the SDK does not rotate the key, it does not tell why, and the page says
 that the key could not be rotated.
 
+The page offers to rotate the key of an account of encryption version 2 alone as well, keeping the
+master password, as the web vault does on its page of keys ("Rotate account encryption key"), which
+it offers for such an account only. That is what locks out whoever had the user key itself, such as
+from a device that was left unlocked, rather than the master password. A dialog asks for the master
+password (`popup/local-vault-key-rotation-dialog.component.ts`, after `KeyRotationDialogComponent`
+of `@bitwarden/key-management-ui`, whose texts the extension does not have, and which says in
+English what it does), which is checked. The page then syncs, and has the SDK rotate the key
+(`rotate_user_keys`), which sends the same as above, with the new key encrypted with the master key
+of the master password that the account has, to the local server
+(`POST accounts/key-management/rotate-user-keys`). That request comes with nothing that tells the
+master password, as it does to the Bitwarden server, and the local server takes it with the token.
+The extension then logs out, and the same master password logs in to the new key. The key of an
+account of version 1 is only rotated along with the master password: the SDK does not rotate it
+alone while `force-upgrade-v2-encryption` is off, and the page does not offer it.
+
 The local server refuses a rotation that does not have every item and folder of the vault, or with
 an item that changed since the page synced, as another device added or changed it in the meantime,
 or with how the master key is derived from before a change on another device: the page syncs again
@@ -326,7 +341,7 @@ email that no other account has, fail until the directory is deleted by hand.
      does not follow.
    - `local-sdk-client` does the same with the SDK itself, which fails when an update of the SDK
      changes what it sends or what it accepts back. It also has the SDK rotate the user key of an
-     account of encryption version 2 along with the master password, as the page does.
+     account of encryption version 2 along with the master password, and alone, as the page does.
    - `local-vault-master-password` changes the encryption key settings and then the master password
      without locking in between, in the extension and in the Android app, on one device and on two
      that share the vault folder: with the services of the extension, and with what the app asks of
@@ -395,6 +410,10 @@ it was deleted and comes back later than that brings it back. In addition:
   has the old master password and a copy of the folder can decrypt the vault, items added since
   included. After a rotation, they can still decrypt what the vault held before it, in such a copy,
   but nothing that is added or changed with the new key.
+- Whoever had the user key itself, such as from a device that was left unlocked, can decrypt what
+  is added to the vault later as well, whatever the master password is, until the key is rotated.
+  The key of an account of encryption version 2 can be rotated alone for that (see "Rotating the
+  encryption key"), and that of an account of version 1 along with the master password only.
 - Stronger encryption key settings do not protect a copy of the vault folder that was taken
   before. The user key encrypted with the master key of the settings before stays in the vault
   folder in the same places as after a change of the master password, and the master password is
