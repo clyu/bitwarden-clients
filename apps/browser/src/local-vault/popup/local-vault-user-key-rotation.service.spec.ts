@@ -1,6 +1,6 @@
 import { TestBed } from "@angular/core/testing";
 import { mock, MockProxy } from "jest-mock-extended";
-import { of } from "rxjs";
+import { of, ReplaySubject } from "rxjs";
 
 import { InvalidCurrentPasswordError } from "@bitwarden/angular/auth/password-management/change-password";
 import { PasswordInputResult } from "@bitwarden/auth/angular";
@@ -116,6 +116,7 @@ describe("the rotation of the user key", () => {
     syncService.fullSync.mockResolvedValue(true);
     sdkUserKeyRotationService = mock<UserKeyRotationServiceAbstraction>();
     sdkUserKeyRotationService.changePasswordAndRotateUserKey.mockResolvedValue(true);
+    sdkUserKeyRotationService.rotateUserKey.mockResolvedValue(true);
 
     TestBed.configureTestingModule({
       providers: [
@@ -231,6 +232,24 @@ describe("the rotation of the user key", () => {
     expect(apiService.send).not.toHaveBeenCalled();
   });
 
+  it("decrypts the items that the sync brought, without waiting for the background to", async () => {
+    // As in the popup when the background has decrypted nothing: this emits nothing until then.
+    const failedToDecrypt = new ReplaySubject<CipherView[]>(1);
+    cipherService.failedToDecryptCiphers$.mockReturnValue(failedToDecrypt);
+    cipherService.getAllDecrypted.mockImplementation(async () => {
+      const synced = syncService.fullSync.mock.calls.length > 0;
+      failedToDecrypt.next(synced ? [mock<CipherView>()] : []);
+      return [];
+    });
+
+    await expect(service.rotateUserKey(rotationInput(), USER_ID)).rejects.toThrow(
+      UndecryptableItemsError,
+    );
+
+    expect(cipherService.getAllDecrypted).toHaveBeenCalledWith(USER_ID);
+    expect(apiService.send).not.toHaveBeenCalled();
+  });
+
   describe("of encryption version 2", () => {
     beforeEach(() => {
       // Not a mock, which `of` would take for a scheduler, as it has a function `schedule`.
@@ -272,6 +291,74 @@ describe("the rotation of the user key", () => {
       );
 
       expect(sdkUserKeyRotationService.changePasswordAndRotateUserKey).not.toHaveBeenCalled();
+    });
+
+    it("can be rotated alone, keeping the master password", async () => {
+      expect(await service.canRotateKeepingMasterPassword(USER_ID)).toBe(true);
+    });
+
+    it("has the SDK rotate the key alone with the master password, as the web vault does", async () => {
+      await service.rotateUserKeyKeepingMasterPassword("the-master-password", USER_ID);
+
+      expect(sdkUserKeyRotationService.rotateUserKey).toHaveBeenCalledWith(
+        { Password: { password: "the-master-password" } },
+        "Skip",
+        USER_ID,
+      );
+      expect(masterPasswordUnlockService.proofOfDecryption).toHaveBeenCalledWith(
+        "the-master-password",
+        USER_ID,
+      );
+      expect(syncService.fullSync).toHaveBeenCalledWith(true);
+      expect(sdkUserKeyRotationService.changePasswordAndRotateUserKey).not.toHaveBeenCalled();
+      expect(apiService.send).not.toHaveBeenCalled();
+    });
+
+    it("rotates nothing alone with a mistyped master password", async () => {
+      masterPasswordUnlockService.proofOfDecryption.mockResolvedValue(false);
+
+      await expect(
+        service.rotateUserKeyKeepingMasterPassword("the-master-password", USER_ID),
+      ).rejects.toThrow(InvalidCurrentPasswordError);
+
+      expect(syncService.fullSync).not.toHaveBeenCalled();
+      expect(sdkUserKeyRotationService.rotateUserKey).not.toHaveBeenCalled();
+    });
+
+    it("rotates nothing alone while an item cannot be decrypted", async () => {
+      cipherService.failedToDecryptCiphers$.mockReturnValue(of([mock<CipherView>()]));
+
+      await expect(
+        service.rotateUserKeyKeepingMasterPassword("the-master-password", USER_ID),
+      ).rejects.toThrow(UndecryptableItemsError);
+
+      expect(sdkUserKeyRotationService.rotateUserKey).not.toHaveBeenCalled();
+    });
+
+    it("fails with what the SDK says when it fails to rotate the key alone", async () => {
+      const failure = new Error("API error during key rotation");
+      sdkUserKeyRotationService.rotateUserKey.mockRejectedValue(failure);
+
+      await expect(
+        service.rotateUserKeyKeepingMasterPassword("the-master-password", USER_ID),
+      ).rejects.toBe(failure);
+    });
+  });
+
+  describe("of encryption version 1, alone", () => {
+    it("cannot be rotated without a change of the master password", async () => {
+      expect(await service.canRotateKeepingMasterPassword(USER_ID)).toBe(false);
+    });
+
+    it("is not rotated alone, which the SDK does for a key of version 2 only", async () => {
+      await expect(
+        service.rotateUserKeyKeepingMasterPassword("the-master-password", USER_ID),
+      ).rejects.toThrow(
+        "The encryption key of this account is only rotated along with its master password.",
+      );
+
+      expect(sdkUserKeyRotationService.rotateUserKey).not.toHaveBeenCalled();
+      expect(apiService.send).not.toHaveBeenCalled();
     });
   });
 });

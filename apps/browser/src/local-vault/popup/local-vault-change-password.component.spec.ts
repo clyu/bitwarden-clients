@@ -2,6 +2,7 @@ import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
 import { provideRouter, Router } from "@angular/router";
 import { mock, MockProxy } from "jest-mock-extended";
+import { of } from "rxjs";
 
 import {
   ChangePasswordService,
@@ -27,13 +28,14 @@ import { FakeAccountService, mockAccountServiceWith } from "@bitwarden/common/sp
 import { PasswordStrengthServiceAbstraction } from "@bitwarden/common/tools/password-strength";
 import { UserId } from "@bitwarden/common/types/guid";
 import { CipherService } from "@bitwarden/common/vault/abstractions/cipher.service";
-import { DialogService, ToastService } from "@bitwarden/components";
+import { DialogRef, DialogService, ToastService } from "@bitwarden/components";
 import { PasswordGenerationServiceAbstraction } from "@bitwarden/generator-legacy";
 import { KdfConfigService } from "@bitwarden/key-management";
 
 import { PopupRouterCacheService } from "../../platform/popup/view-cache/popup-router-cache.service";
 
 import { LocalVaultChangePasswordComponent } from "./local-vault-change-password.component";
+import { LocalVaultKeyRotationDialogComponent } from "./local-vault-key-rotation-dialog.component";
 import {
   LocalVaultUserKeyRotationService,
   UndecryptableItemsError,
@@ -67,6 +69,7 @@ describe("the page that changes the master password", () => {
   let logoutService: MockProxy<LogoutService>;
   let toastService: MockProxy<ToastService>;
   let validationService: MockProxy<ValidationService>;
+  let dialogService: MockProxy<DialogService>;
   let navigate: jest.SpyInstance;
 
   beforeEach(() => {
@@ -78,9 +81,11 @@ describe("the page that changes the master password", () => {
     changePasswordService.shouldNavigateToRoot.mockReturnValue(true);
     userKeyRotationService = mock<LocalVaultUserKeyRotationService>();
     userKeyRotationService.rotateUserKey.mockResolvedValue();
+    userKeyRotationService.canRotateKeepingMasterPassword.mockResolvedValue(false);
     logoutService = mock<LogoutService>();
     toastService = mock<ToastService>();
     validationService = mock<ValidationService>();
+    dialogService = mock<DialogService>();
     const i18nService = mock<I18nService>();
     // A message is told by its key.
     i18nService.t.mockImplementation((key) => key);
@@ -120,7 +125,7 @@ describe("the page that changes the master password", () => {
       ],
     });
     // The modules of the components library that the form imports provide one of their own.
-    TestBed.overrideProvider(DialogService, { useValue: mock<DialogService>() });
+    TestBed.overrideProvider(DialogService, { useValue: dialogService });
     navigate = jest.spyOn(TestBed.inject(Router), "navigate").mockResolvedValue(true);
   });
 
@@ -224,6 +229,49 @@ describe("the page that changes the master password", () => {
     );
     expect(navigate).toHaveBeenCalledWith(["/"]);
     expect(component["submitting"]()).toBe(false);
+  });
+
+  const rotateAlone = "#local-vault-change-password_button_rotate-key";
+
+  it("offers to rotate the encryption key alone, of an account of encryption version 2", async () => {
+    userKeyRotationService.canRotateKeepingMasterPassword.mockResolvedValue(true);
+
+    const fixture = await render();
+
+    expect(userKeyRotationService.canRotateKeepingMasterPassword).toHaveBeenCalledWith(USER_ID);
+    expect(fixture.nativeElement.querySelector(rotateAlone)).not.toBeNull();
+  });
+
+  it("does not offer to rotate the encryption key alone otherwise", async () => {
+    const fixture = await render();
+
+    expect(fixture.nativeElement.querySelector(rotateAlone)).toBeNull();
+  });
+
+  it("rotates the encryption key alone in a dialog, and logs out once it is rotated", async () => {
+    userKeyRotationService.canRotateKeepingMasterPassword.mockResolvedValue(true);
+    dialogService.open.mockReturnValue({ closed: of(true) } as DialogRef<unknown>);
+    const fixture = await render();
+
+    fixture.nativeElement.querySelector(rotateAlone).click();
+    await fixture.whenStable();
+
+    expect(dialogService.open).toHaveBeenCalledWith(LocalVaultKeyRotationDialogComponent);
+    expect(logoutService.logout).toHaveBeenCalledWith(USER_ID, "userKeyRotation");
+    expect(navigate).toHaveBeenCalledWith(["/"]);
+    expect(changePasswordService.closeBrowserExtensionPopout).toHaveBeenCalled();
+  });
+
+  it("stays logged in when the dialog was closed without rotating the key", async () => {
+    userKeyRotationService.canRotateKeepingMasterPassword.mockResolvedValue(true);
+    dialogService.open.mockReturnValue({ closed: of(undefined) } as DialogRef<unknown>);
+    const fixture = await render();
+
+    fixture.nativeElement.querySelector(rotateAlone).click();
+    await fixture.whenStable();
+
+    expect(dialogService.open).toHaveBeenCalled();
+    expect(logoutService.logout).not.toHaveBeenCalled();
   });
 
   it("says that items that cannot be decrypted keep the key from being rotated", async () => {

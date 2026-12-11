@@ -871,9 +871,10 @@ describe("the Bitwarden SDK registering an account on a local vault", () => {
 
 /**
  * Rotating the user key of an account of encryption version 2, which the app has the SDK do, as
- * the web vault does (`UserKeyRotationService` of `@bitwarden/user-crypto-management`). The SDK
- * syncs, asks what else the key is shared with, and sends the new key, the keys of the account and
- * every item and folder encrypted with it, which the local server takes in place of what it had.
+ * the web vault does (`UserKeyRotationService` of `@bitwarden/user-crypto-management`), along with
+ * the master password or alone. The SDK syncs, asks what else the key is shared with, and sends the
+ * new key, the keys of the account and every item and folder encrypted with it, which the local
+ * server takes in place of what it had.
  */
 describe("the Bitwarden SDK rotating the user key of an account on a local vault", () => {
   const NEW_MASTER_PASSWORD = "the new master password of the account";
@@ -1046,6 +1047,33 @@ describe("the Bitwarden SDK rotating the user key of an account on a local vault
     });
     const sync = JSON.parse((await request(server, "GET", "sync", { token: after.token })).body!);
     expect(sync.profile.masterPasswordHint).toBe("new hint");
+    expect(logged).toEqual([]);
+  }, 60_000);
+
+  it("rotates it alone, keeping the master password, which then unlocks the new key", async () => {
+    await register();
+    const before = await logInAndUnlock(MASTER_PASSWORD);
+    await saveItemInFolder(before.sdk, before.userId, before.token);
+    const { service, dialogService } = rotationService(before.sdk);
+
+    const rotated = await service.rotateUserKey(
+      { Password: { password: MASTER_PASSWORD } },
+      "Skip",
+      before.userId,
+    );
+
+    expect(rotated).toBe(true);
+    expect(dialogService.verifyTrust).toHaveBeenCalledWith([], []);
+    expect((await request(server, "GET", "sync", { token: before.token })).code).toBe(401);
+    const after = await logInAndUnlock(MASTER_PASSWORD);
+    expect(await decryptedNames(after.sdk, after.token)).toEqual({
+      item: NAME,
+      folder: FOLDER_NAME,
+    });
+    // The key before decrypts none of it.
+    await expect(decryptedNames(before.sdk, after.token)).rejects.toBeDefined();
+    const sync = JSON.parse((await request(server, "GET", "sync", { token: after.token })).body!);
+    expect(sync.profile.masterPasswordHint).toBe("hint");
     expect(logged).toEqual([]);
   }, 60_000);
 });

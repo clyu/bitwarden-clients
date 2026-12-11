@@ -84,11 +84,12 @@ describe("the requests that the extension can make", () => {
   it.each([
     // Made by the SDK: moving items to a folder, recording the ID of the user key, changing how
     // the master key is derived, and finding what else the user key is shared with, before it
-    // rotates the key of an account of encryption version 2.
+    // rotates the key of an account of encryption version 2, which it can do alone as well.
     ["PUT", "ciphers/move"],
     ["POST", "accounts/key-management/user-key-id"],
     ["POST", "accounts/kdf"],
     ["GET", "accounts/key-management/key-rotation-data"],
+    ["POST", "accounts/key-management/rotate-user-keys"],
     // Made by the SDK since upstream removed the feature flags that kept them with `ApiService`:
     // saving, changing, trashing, restoring and deleting items, and the requests for attachments.
     ["POST", "ciphers"],

@@ -1,0 +1,46 @@
+<form [formGroup]="form" [bitSubmit]="submit" autocomplete="off" bit-dialog>
+  <span bitDialogTitle>Rotate encryption key</span>
+  <div bitDialogContent>
+    <p bitTypography="body1">
+      Generate a new encryption key for your account, and encrypt all of your vault data with it
+      again. Your master password stays the same. Do this if someone else may have had your
+      encryption key, such as from a device that was left unlocked.
+    </p>
+    <bit-callout type="warning" [title]="null">
+      You need to log in again afterwards. Let the other devices that share the vault folder sync
+      first, and do not change the vault on them until the rotation has come to them.
+    </bit-callout>
+    <bit-form-field disableMargin>
+      <bit-label>Master password</bit-label>
+      <input
+        bitInput
+        type="password"
+        formControlName="masterPassword"
+        id="local-vault-key-rotation_input_master-password"
+        appAutofocus
+      />
+      <button type="button" bitIconButton bitSuffix bitPasswordInputToggle></button>
+    </bit-form-field>
+  </div>
+  <ng-container bitDialogFooter>
+    <button
+      bitButton
+      buttonType="primary"
+      type="submit"
+      bitFormButton
+      id="local-vault-key-rotation_button_submit"
+    >
+      Rotate key
+    </button>
+    <button
+      bitButton
+      buttonType="secondary"
+      type="button"
+      bitFormButton
+      bitDialogClose
+      id="local-vault-key-rotation_button_cancel"
+    >
+      Cancel
+    </button>
+  </ng-container>
+</form>
