@@ -5,15 +5,14 @@
 import { mock } from "jest-mock-extended";
 import { BehaviorSubject, of } from "rxjs";
 
-import { decodeJwtTokenToJson } from "@bitwarden/auth/common";
 import { Account, AccountService } from "@bitwarden/common/auth/abstractions/account.service";
 import { TokenService } from "@bitwarden/common/auth/abstractions/token.service";
+import { decodeJwtTokenToJson } from "@bitwarden/common/auth/jwt/decode-jwt-token-to-json.utility";
 import { DeviceRequest } from "@bitwarden/common/auth/models/request/identity-token/device.request";
 import { PasswordTokenRequest } from "@bitwarden/common/auth/models/request/identity-token/password-token.request";
 import { TokenTwoFactorRequest } from "@bitwarden/common/auth/models/request/identity-token/token-two-factor.request";
 import { PasswordHintRequest } from "@bitwarden/common/auth/models/request/password-hint.request";
 import { PasswordRequest } from "@bitwarden/common/auth/models/request/password.request";
-import { RegisterFinishRequest } from "@bitwarden/common/auth/models/request/registration/register-finish.request";
 import { IdentityTokenResponse } from "@bitwarden/common/auth/models/response/identity-token.response";
 import { PasswordPreloginApiService } from "@bitwarden/common/auth/password-prelogin/password-prelogin-api.service";
 import { PasswordPreloginRequest } from "@bitwarden/common/auth/password-prelogin/password-prelogin.request";
@@ -137,6 +136,11 @@ describe("the API services of the app on a local vault", () => {
     globalThis.fetch = nativeFetch;
   });
 
+  /**
+   * Registers the account the way that the Android app does, with keys of encryption version 1.
+   * The extension has the Bitwarden SDK register it, with keys of its own, which
+   * `local-sdk-client.spec.ts` tests.
+   */
   async function register(): Promise<void> {
     const kdf = new PBKDF2KdfConfig(600_000);
     const salt = EMAIL as MasterPasswordSalt;
@@ -151,18 +155,18 @@ describe("the API services of the app on a local vault", () => {
     await apiService.send(
       "POST",
       "/accounts/register/finish",
-      new RegisterFinishRequest(
-        EMAIL,
-        "hint",
-        new KeysRequest(btoa("publicKey"), ENCRYPTED),
-        {
+      {
+        email: EMAIL,
+        masterPasswordHint: "hint",
+        userAsymmetricKeys: new KeysRequest(btoa("publicKey"), ENCRYPTED),
+        masterPasswordAuthentication: {
           salt,
           kdf,
           masterPasswordAuthenticationHash: PASSWORD_HASH as MasterPasswordAuthenticationHash,
         },
-        new MasterPasswordUnlockData(salt, kdf, USER_KEY),
-        verificationToken,
-      ),
+        masterPasswordUnlock: new MasterPasswordUnlockData(salt, kdf, USER_KEY),
+        emailVerificationToken: verificationToken,
+      },
       false,
       true,
       environment.getIdentityUrl(),
