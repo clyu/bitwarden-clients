@@ -2,12 +2,18 @@
  * Runs with the `fetch`, `Request` and `Response` of Node, which jsdom does not have.
  * @jest-environment node
  */
+import { pbkdf2Sync } from "node:crypto";
+
 import { mock } from "jest-mock-extended";
 import { of } from "rxjs";
 
+import { DefaultRegistrationFinishService } from "@bitwarden/angular/auth/registration/registration-finish/default-registration-finish.service";
+import { PasswordInputResult } from "@bitwarden/auth/angular";
+import { decodeJwtTokenToJson } from "@bitwarden/common/auth/jwt/decode-jwt-token-to-json.utility";
+import { IdentityTokenResponse } from "@bitwarden/common/auth/models/response/identity-token.response";
 import { DeviceType } from "@bitwarden/common/enums";
 import { LogService } from "@bitwarden/common/platform/abstractions/log.service";
-import { SdkService } from "@bitwarden/common/platform/abstractions/sdk/sdk.service";
+import { asUuid, SdkService } from "@bitwarden/common/platform/abstractions/sdk/sdk.service";
 import { Rc } from "@bitwarden/common/platform/misc/reference-counting/rc";
 import { SyncResponse } from "@bitwarden/common/platform/sync/sync.response";
 import { CipherId, UserId } from "@bitwarden/common/types/guid";
@@ -17,6 +23,9 @@ import { Cipher } from "@bitwarden/common/vault/models/domain/cipher";
 import { CipherResponse } from "@bitwarden/common/vault/models/response/cipher.response";
 import { CipherView } from "@bitwarden/common/vault/models/view/cipher.view";
 import { DefaultCipherSdkService } from "@bitwarden/common/vault/services/cipher-sdk.service";
+// What the form of the app gives the service that registers an account.
+// eslint-disable-next-line no-restricted-imports
+import { PBKDF2KdfConfig } from "@bitwarden/legacy-crypto";
 import {
   Cipher as SdkCipher,
   CreatedAttachment,
@@ -28,6 +37,7 @@ import {
   PasswordManagerClient,
   PureCrypto,
   Repository,
+  UserId as SdkUserId,
   WasmStateBridge,
 } from "@bitwarden/sdk-internal";
 
@@ -738,4 +748,122 @@ describe("the Bitwarden SDK with the state of the app, on a local vault", () => 
     },
     60_000,
   );
+});
+
+/**
+ * The hash that a server knows a master password by, as the SDK derives it (`hash_password` with
+ * `HashPurpose::ServerAuthorization`): of the master key that the settings derive from the master
+ * password and the salt, with one round of PBKDF2-SHA256 that the master password is the salt of.
+ */
+function serverPasswordHash(salt: string, password: string, kdf: Kdf): string {
+  const masterKey = PureCrypto.derive_kdf_material(utf8Encode(password), utf8Encode(salt), kdf);
+  return pbkdf2Sync(masterKey, utf8Encode(password), 1, 32, "sha256").toString("base64");
+}
+
+/**
+ * Registering an account, which the app has the SDK do (`DefaultRegistrationFinishService`): upstream
+ * removed the feature flag that kept it with `ApiService`. The SDK makes the keys of the account
+ * itself, of encryption version 2, and sends them, which the local server keeps as they are and
+ * returns as the Bitwarden server does.
+ */
+describe("the Bitwarden SDK registering an account on a local vault", () => {
+  const nativeFetch = globalThis.fetch;
+  const disposed: PasswordManagerClient[] = [];
+
+  afterEach(() => {
+    globalThis.fetch = nativeFetch;
+    disposed.splice(0).forEach((sdk) => sdk.free());
+  });
+
+  function newSdk(token = ""): PasswordManagerClient {
+    const sdk = new PasswordManagerClient(
+      { get_access_token: async () => token },
+      {
+        apiUrl: `${LOCAL_VAULT_URLS.base}/api`,
+        identityUrl: `${LOCAL_VAULT_URLS.base}/identity`,
+        userAgent: "local-vault",
+      },
+      new ManagedSettingsClient(),
+    );
+    disposed.push(sdk);
+    return sdk;
+  }
+
+  it("registers it with keys that the master password unlocks from what the local server returns", async () => {
+    const fileSystem = new InMemoryLocalVaultFileSystem();
+    const logged: string[] = [];
+    const server = new LocalServer(
+      fileSystem,
+      DEVICE_ID,
+      { name: "chrome", type: DeviceType.ChromeExtension },
+      () => new Date(),
+      (_, message) => logged.push(message),
+    );
+    installLocalFetch((request) => server.handle(request));
+    const sdkService = mock<SdkService>();
+    sdkService.client$ = of(newSdk());
+    // What the form gives the service. The SDK derives the master key with its own settings.
+    const passwordInputResult = {
+      newPassword: MASTER_PASSWORD,
+      newPasswordHint: "hint",
+      kdfConfig: new PBKDF2KdfConfig(600_000),
+      salt: EMAIL,
+    } as PasswordInputResult;
+
+    await new DefaultRegistrationFinishService(sdkService).finishRegistration(
+      EMAIL,
+      passwordInputResult,
+    );
+
+    // The app then logs in with the master password, with the settings that the local server
+    // tells, and unlocks the account with what the local server returns.
+    const sdk = newSdk();
+    const prelogin = await sdk.auth().login().get_password_prelogin(EMAIL);
+    expect(prelogin).toEqual({ kdf: { pBKDF2: { iterations: 600_000 } }, salt: EMAIL });
+    const passwordHash = serverPasswordHash(prelogin.salt, MASTER_PASSWORD, prelogin.kdf);
+    const login = await logIn(server, passwordHash);
+    expect(login.code).toBe(200);
+    const response = new IdentityTokenResponse(JSON.parse(login.body!));
+    const accountCryptographicState =
+      response.accountKeysResponseModel!.toWrappedAccountCryptographicState();
+    expect(Object.keys(accountCryptographicState)).toEqual(["V2"]);
+    const userId: UserId = decodeJwtTokenToJson(response.accessToken).sub;
+    const unlocked = newSdk(response.accessToken);
+    await unlocked.crypto().initialize_user_crypto({
+      userId: asUuid<SdkUserId>(userId),
+      kdfParams: prelogin.kdf,
+      email: EMAIL,
+      accountCryptographicState,
+      method: {
+        masterPasswordUnlock: {
+          password: MASTER_PASSWORD,
+          master_password_unlock: response
+            .userDecryptionOptions!.masterPasswordUnlock!.toMasterPasswordUnlockData()
+            .toSdk(),
+        },
+      },
+    });
+    const profile = JSON.parse(
+      (await request(server, "GET", "sync", { token: response.accessToken })).body!,
+    ).profile;
+    expect(profile.accountKeys).toEqual(JSON.parse(login.body!).AccountKeys);
+    expect(profile.masterPasswordHint).toBe("hint");
+
+    // The account saves an item, which only the client can read.
+    const sdkReference = new Rc(unlocked);
+    const userClient = mock<SdkService>();
+    userClient.userClient$.mockReturnValue(of(sdkReference));
+    const view = new CipherView();
+    view.type = CipherType.Login;
+    view.name = NAME;
+    const saved = await new DefaultCipherSdkService(
+      userClient,
+      mock<LogService>(),
+    ).createWithServer(view, userId);
+    expect(saved!.name).toBe(NAME);
+    const files = [...fileSystem.files.values()].map(utf8Decode).join();
+    expect(files).not.toContain(NAME);
+    expect(files).not.toContain(MASTER_PASSWORD);
+    expect(logged).toEqual([]);
+  }, 60_000);
 });
