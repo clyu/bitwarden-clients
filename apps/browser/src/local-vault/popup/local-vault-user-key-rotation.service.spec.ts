@@ -35,6 +35,7 @@ import {
   SymmetricCryptoKey,
 } from "@bitwarden/legacy-crypto";
 import { PureCrypto } from "@bitwarden/sdk-internal";
+import { UserKeyRotationServiceAbstraction } from "@bitwarden/user-crypto-management";
 
 import {
   LocalVaultUserKeyRotationService,
@@ -61,8 +62,9 @@ function rotationInput(kdfConfig: KdfConfig = new PBKDF2KdfConfig(600_000)): Pas
 }
 
 /**
- * Rotating the user key of an account of encryption version 1, as the web vault does, with the
- * services of the app standing in for the real ones.
+ * Rotating the user key of an account, as the web vault does, with the services of the app standing
+ * in for the real ones. That of an account of encryption version 1 is rotated here, and that of an
+ * account of version 2 by the SDK.
  */
 describe("the rotation of the user key", () => {
   let apiService: MockProxy<ApiService>;
@@ -73,6 +75,7 @@ describe("the rotation of the user key", () => {
   let masterPasswordService: MockProxy<InternalMasterPasswordServiceAbstraction>;
   let masterPasswordUnlockService: MockProxy<MasterPasswordUnlockService>;
   let syncService: MockProxy<SyncService>;
+  let sdkUserKeyRotationService: MockProxy<UserKeyRotationServiceAbstraction>;
   let service: LocalVaultUserKeyRotationService;
   const userKey = new SymmetricCryptoKey(new Uint8Array(64).fill(1)) as UserKey;
   // What the services of upstream encrypted again with the new key.
@@ -111,6 +114,8 @@ describe("the rotation of the user key", () => {
     masterPasswordUnlockService.proofOfDecryption.mockResolvedValue(true);
     syncService = mock<SyncService>();
     syncService.fullSync.mockResolvedValue(true);
+    sdkUserKeyRotationService = mock<UserKeyRotationServiceAbstraction>();
+    sdkUserKeyRotationService.changePasswordAndRotateUserKey.mockResolvedValue(true);
 
     TestBed.configureTestingModule({
       providers: [
@@ -123,6 +128,7 @@ describe("the rotation of the user key", () => {
         { provide: InternalMasterPasswordServiceAbstraction, useValue: masterPasswordService },
         { provide: MasterPasswordUnlockService, useValue: masterPasswordUnlockService },
         { provide: SyncService, useValue: syncService },
+        { provide: UserKeyRotationServiceAbstraction, useValue: sdkUserKeyRotationService },
       ],
     });
     service = TestBed.inject(LocalVaultUserKeyRotationService);
@@ -225,15 +231,47 @@ describe("the rotation of the user key", () => {
     expect(apiService.send).not.toHaveBeenCalled();
   });
 
-  it("rotates nothing for a user key of encryption version 2", async () => {
-    // Not a mock, which `of` would take for a scheduler, as it has a function `schedule`.
-    const coseKey = { inner: () => ({ type: EncryptionType.CoseEncrypt0 }) } as unknown as UserKey;
-    keyService.userKey$.mockReturnValue(of(coseKey));
+  describe("of encryption version 2", () => {
+    beforeEach(() => {
+      // Not a mock, which `of` would take for a scheduler, as it has a function `schedule`.
+      const coseKey = {
+        inner: () => ({ type: EncryptionType.CoseEncrypt0 }),
+      } as unknown as UserKey;
+      keyService.userKey$.mockReturnValue(of(coseKey));
+    });
 
-    await expect(service.rotateUserKey(rotationInput(), USER_ID)).rejects.toThrow(
-      "Only a user key of encryption version 1 is rotated in a local vault.",
-    );
+    it("has the SDK rotate the key along with the master password, as the web vault does", async () => {
+      await service.rotateUserKey(rotationInput(), USER_ID);
 
-    expect(apiService.send).not.toHaveBeenCalled();
+      expect(sdkUserKeyRotationService.changePasswordAndRotateUserKey).toHaveBeenCalledWith(
+        "the-current-master-password",
+        "the-new-master-password",
+        "the hint",
+        USER_ID,
+      );
+      // Once the master password was checked, and the vault synced.
+      expect(masterPasswordUnlockService.proofOfDecryption).toHaveBeenCalled();
+      expect(syncService.fullSync).toHaveBeenCalledWith(true);
+      expect(cipherService.getRotatedData).not.toHaveBeenCalled();
+      expect(apiService.send).not.toHaveBeenCalled();
+    });
+
+    it("fails when the SDK did not rotate the key", async () => {
+      sdkUserKeyRotationService.changePasswordAndRotateUserKey.mockResolvedValue(false);
+
+      await expect(service.rotateUserKey(rotationInput(), USER_ID)).rejects.toThrow(
+        "The encryption key could not be rotated.",
+      );
+    });
+
+    it("rotates nothing while an item cannot be decrypted", async () => {
+      cipherService.failedToDecryptCiphers$.mockReturnValue(of([mock<CipherView>()]));
+
+      await expect(service.rotateUserKey(rotationInput(), USER_ID)).rejects.toThrow(
+        UndecryptableItemsError,
+      );
+
+      expect(sdkUserKeyRotationService.changePasswordAndRotateUserKey).not.toHaveBeenCalled();
+    });
   });
 });

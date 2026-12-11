@@ -267,12 +267,9 @@ describe("the page that changes the master password", () => {
   });
 
   it("shows why the local server refused a rotation that another attempt would not get past", async () => {
-    // What the local server answers a rotation with keys that it does not take.
+    // What the local server answers a rotation that leaves out the key of an attachment.
     const refused = new ErrorResponse(
-      {
-        message:
-          "A local vault does not rotate the keys of encryption version 2, which come with signing keys.",
-      },
+      { message: "The keys of some attachments were left out of the rotation of the user key." },
       400,
     );
     userKeyRotationService.rotateUserKey.mockRejectedValue(refused);

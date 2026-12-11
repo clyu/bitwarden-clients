@@ -82,11 +82,13 @@ describe("the requests that the extension can make", () => {
    * that the SDK takes over from the code of the extension belongs here.
    */
   it.each([
-    // Made by the SDK: moving items to a folder, recording the ID of the user key, and changing
-    // how the master key is derived.
+    // Made by the SDK: moving items to a folder, recording the ID of the user key, changing how
+    // the master key is derived, and finding what else the user key is shared with, before it
+    // rotates the key of an account of encryption version 2.
     ["PUT", "ciphers/move"],
     ["POST", "accounts/key-management/user-key-id"],
     ["POST", "accounts/kdf"],
+    ["GET", "accounts/key-management/key-rotation-data"],
     // Made by the SDK since upstream removed the feature flags that kept them with `ApiService`:
     // saving, changing, trashing, restoring and deleting items, and the requests for attachments.
     ["POST", "ciphers"],
@@ -110,7 +112,8 @@ describe("the requests that the extension can make", () => {
     ["PUT", `devices/identifier/${SOME_ID}/token`],
     // Made by the pages of the local vault, which are not looked through for requests: the
     // devices that share the vault folder (`popup/local-vault-devices-api.ts`), and the rotation
-    // of the user key (`popup/local-vault-user-key-rotation.service.ts`).
+    // of the user key (`popup/local-vault-user-key-rotation.service.ts`), which the SDK makes as
+    // well for an account of encryption version 2.
     ["GET", "local-vault/devices"],
     ["POST", `local-vault/devices/${SOME_ID}/retire`],
     ["POST", "accounts/key-management/rotate-user-account-keys"],

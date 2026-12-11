@@ -28,6 +28,7 @@ import {
   SymmetricCryptoKey,
 } from "@bitwarden/legacy-crypto";
 import { PureCrypto } from "@bitwarden/sdk-internal";
+import { UserKeyRotationServiceAbstraction } from "@bitwarden/user-crypto-management";
 
 /** Where the web vault of upstream sends a rotation (`UserKeyRotationApiService`). */
 const ROTATE_USER_ACCOUNT_KEYS_PATH = "/accounts/key-management/rotate-user-account-keys";
@@ -40,8 +41,8 @@ const NONE: unknown[] = [];
  * under since the page synced, on another device or on this one: the rotation leaves out an item
  * or a folder that was added, or has one that was deleted, or an item changed since, or how the
  * master key is derived changed, with which the current master password has another hash. A sync
- * and another attempt get past each of them. Any other refusal, such as one of the keys of
- * encryption version 2, comes again at every attempt.
+ * and another attempt get past each of them. Any other refusal, such as one of a rotation that
+ * leaves out the key of an attachment, comes again at every attempt.
  */
 export const REFUSALS_OF_A_CHANGED_VAULT: readonly string[] = [
   "Some items or folders were not encrypted with the new key. Sync your vault and try again.",
@@ -71,10 +72,13 @@ export class UndecryptableItemsError extends Error {
 /**
  * Rotates the user key of the account along with its master password, which upstream does in the
  * web vault only (`UserKeyRotationService` of `apps/web`), which does not exist here. It does what
- * the web vault does for an account of encryption version 1, while `force-upgrade-v2-encryption`
- * is off, which the local server does not report: it keeps the account at that version, as the
- * Android app and the extensions on other devices are, and the local vault does not take the keys
- * of version 2.
+ * the web vault does, while `force-upgrade-v2-encryption` is off, which the local server does not
+ * report: it keeps the account at its encryption version, as the Android app and the extensions on
+ * other devices are. The key of an account of version 2, which the SDK registers every account
+ * with, is rotated by the SDK, as the web vault has it rotated (`UserKeyRotationServiceAbstraction`
+ * of `@bitwarden/user-crypto-management`, which the extension has): the SDK syncs, and sends the
+ * same request as below, with the key for signing of the account encrypted with the new key as
+ * well. The rest of this is what the web vault does for an account of version 1.
  *
  * A new user key is made, with which the private key of the account is encrypted again, and every
  * item and folder, by the services of upstream (`getRotatedData`). The new key is encrypted with
@@ -95,12 +99,14 @@ export class LocalVaultUserKeyRotationService {
   private readonly masterPasswordService = inject(InternalMasterPasswordServiceAbstraction);
   private readonly masterPasswordUnlockService = inject(MasterPasswordUnlockService);
   private readonly syncService = inject(SyncService);
+  private readonly sdkUserKeyRotationService = inject(UserKeyRotationServiceAbstraction);
 
   /**
    * Rotates the user key, and changes the master password to the new one of the form along with
    * it. Throws `InvalidCurrentPasswordError` if the current master password of the form is wrong,
    * `UndecryptableItemsError` if an item cannot be decrypted, and the `ErrorResponse` of the local
-   * server if it refuses the rotation.
+   * server if it refuses the rotation, or an error that says that the key could not be rotated if
+   * the SDK did not rotate it, which does not tell why.
    */
   async rotateUserKey(passwordInputResult: PasswordInputResult, userId: UserId): Promise<void> {
     const context = "Could not rotate the user key.";
@@ -127,7 +133,16 @@ export class LocalVaultUserKeyRotationService {
 
     const userKey = await firstValueFromOrThrow(this.keyService.userKey$(userId), "userKey");
     if (userKey.inner().type !== EncryptionType.AesCbc256_HmacSha256_B64) {
-      throw new Error("Only a user key of encryption version 1 is rotated in a local vault.");
+      const rotated = await this.sdkUserKeyRotationService.changePasswordAndRotateUserKey(
+        currentPassword,
+        newPassword,
+        newPasswordHint,
+        userId,
+      );
+      if (!rotated) {
+        throw new Error("The encryption key could not be rotated.");
+      }
+      return;
     }
     const wrappedPrivateKey = await firstValueFromOrThrow(
       this.keyService.userEncryptedPrivateKey$(userId),

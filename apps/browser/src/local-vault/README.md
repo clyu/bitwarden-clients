@@ -119,22 +119,28 @@ change was sent. If that sync logs the account out, the page says nothing.
 
 The form offers to rotate the encryption key of the account along with the master password, as the
 web vault does ("Also rotate my account's encryption key"), which is what locks out whoever knows
-the old master password. The page then does what the web vault does for an account of encryption
-version 1 (`popup/local-vault-user-key-rotation.service.ts`, after `UserKeyRotationService` of
-`apps/web`, which the extension does not have): it syncs, makes a new user key, encrypts with it
-again the private key of the account, and every item and folder with the services of upstream
-(`getRotatedData`), encrypts the new key with the master key of the new master password, which is
-derived with the same settings, and sends it all to the local server at once
+the old master password. The page then does what the web vault does
+(`popup/local-vault-user-key-rotation.service.ts`, after `UserKeyRotationService` of `apps/web`,
+which the extension does not have). For an account of encryption version 1, it syncs, makes a new
+user key, encrypts with it again the private key of the account, and every item and folder with the
+services of upstream (`getRotatedData`), encrypts the new key with the master key of the new master
+password, which is derived with the same settings, and sends it all to the local server at once
 (`POST accounts/key-management/rotate-user-account-keys`). The account stays at encryption version
 1, as the web vault keeps it while `force-upgrade-v2-encryption` is off, which the local server does
 not report: the Android app and the extension on other devices have such accounts. The extension
 then logs out, to be logged in to with the new master password, which unlocks the new key.
 
 The key of an account of encryption version 2, such as one that the extension registered (see
-"Registering an account"), is not rotated: the page says that only a user key of version 1 is, and
-changes neither the key nor the master password. The local server refuses such a rotation as well,
-as the key for signing of the account is encrypted with the user key too, and would stay encrypted
-with the key before.
+"Registering an account"), is rotated by the SDK, after the page synced, as the web vault has it
+rotated (`UserKeyRotationService` of `@bitwarden/user-crypto-management`, which the extension has,
+and `password_change_and_rotate_user_keys` of the SDK). The SDK syncs, asks what else the key is
+shared with (`GET accounts/key-management/key-rotation-data`), which the local server answers with
+nothing, as no organization, emergency access, passkey or trusted device has it, and sends the same
+request, with the key for signing of the account encrypted with the new key as well. The key pairs
+of the account stay the same, and the account stays at version 2. The SDK says the ID of the new
+key, which the local server records in place of that of the key before. The extension then logs
+out, as for version 1. When the SDK does not rotate the key, it does not tell why, and the page says
+that the key could not be rotated.
 
 The local server refuses a rotation that does not have every item and folder of the vault, or with
 an item that changed since the page synced, as another device added or changed it in the meantime,
@@ -319,7 +325,8 @@ email that no other account has, fail until the directory is deleted by hand.
      when what the app sends, or what it expects back, changed in a way that the local server
      does not follow.
    - `local-sdk-client` does the same with the SDK itself, which fails when an update of the SDK
-     changes what it sends or what it accepts back.
+     changes what it sends or what it accepts back. It also has the SDK rotate the user key of an
+     account of encryption version 2 along with the master password, as the page does.
    - `local-vault-master-password` changes the encryption key settings and then the master password
      without locking in between, in the extension and in the Android app, on one device and on two
      that share the vault folder: with the services of the extension, and with what the app asks of
