@@ -34,9 +34,8 @@ import {
 } from "./local-vault-user-key-rotation.service";
 
 /**
- * Changes the master password of the account. Upstream has this page in the extension
- * (`ChangePasswordPageComponent`) only behind a feature flag that the local server does not
- * report, and opens the web vault in its place, which does not exist here.
+ * Changes the master password of the account. Account security opens this page in place of that
+ * of upstream (`ChangePasswordPageComponent`).
  *
  * It has the form of upstream (`InputPasswordComponent`), and changes the master password the way
  * upstream does (`ChangePasswordService`): the user key is encrypted with the master key of the new
