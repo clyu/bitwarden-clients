@@ -11,9 +11,9 @@ import { LocalVaultKdfSettingsComponent } from "./local-vault-kdf-settings.compo
 
 /**
  * Where the page that changes the master password is, which account security links to in place of
- * the web vault (`account-security.component.html`). Like every path of the settings, it must not
- * contain "change-password", which `authGuard` lets through as the page that a forced change of
- * the master password is made on.
+ * that of upstream (`account-security.component.html`). Like every path of the settings, it must
+ * not contain "change-password", which `authGuard` lets through as the page that a forced change
+ * of the master password is made on.
  */
 export const LOCAL_VAULT_PASSWORD_PATH = "local-vault-password";
 

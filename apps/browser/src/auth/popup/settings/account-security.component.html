@@ -172,7 +172,7 @@
           </button>
         </bit-item>
         @if (showChangeMasterPass) {
-          <!-- The page of the local vault that changes the master password, not the web vault. -->
+          <!-- The page of the local vault that changes the master password, not that of upstream. -->
           <bit-item>
             <button bit-item-content type="button" appStopClick routerLink="/local-vault-password">
               {{ "changeMasterPassword" | i18n }}
