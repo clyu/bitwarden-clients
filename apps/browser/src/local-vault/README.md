@@ -71,6 +71,18 @@ popup, sidebar                          background page
   deleted by hand, as part of the vault may be only in it: retire it instead (see "Retiring a
   device").
 
+## Registering an account
+
+The extension has the Bitwarden SDK register an account, as upstream does
+(`DefaultRegistrationFinishService`): the SDK makes the keys of the account and sends them to the
+local server (`POST accounts/register/finish`), which keeps them in the vault folder as they are and
+returns them as the Bitwarden server does. They are of encryption version 2: besides the key pair of
+the account, they have the public key signed, a key pair for signing and the security state of the
+account. The SDK derives the master key with PBKDF2-SHA256 and 600 000 iterations, the default of
+upstream. The Android app registers accounts of version 1 itself, as long as
+`pm-27278-v2-password-registration` is off (see `FLAGS_THAT_MUST_BE_OFF` of the local vault). The
+encryption key settings below change how the master key is derived for either.
+
 ## Changing the master password
 
 Account security has "Change master password", for which upstream opens a page of its own in the
@@ -117,6 +129,12 @@ derived with the same settings, and sends it all to the local server at once
 1, as the web vault keeps it while `force-upgrade-v2-encryption` is off, which the local server does
 not report: the Android app and the extension on other devices have such accounts. The extension
 then logs out, to be logged in to with the new master password, which unlocks the new key.
+
+The key of an account of encryption version 2, such as one that the extension registered (see
+"Registering an account"), is not rotated: the page says that only a user key of version 1 is, and
+changes neither the key nor the master password. The local server refuses such a rotation as well,
+as the key for signing of the account is encrypted with the user key too, and would stay encrypted
+with the key before.
 
 The local server refuses a rotation that does not have every item and folder of the vault, or with
 an item that changed since the page synced, as another device added or changed it in the meantime,

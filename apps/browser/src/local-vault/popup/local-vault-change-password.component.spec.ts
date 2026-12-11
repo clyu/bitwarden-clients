@@ -271,7 +271,7 @@ describe("the page that changes the master password", () => {
     const refused = new ErrorResponse(
       {
         message:
-          "A local vault does not take the keys of encryption version 2, which come with signing keys.",
+          "A local vault does not rotate the keys of encryption version 2, which come with signing keys.",
       },
       400,
     );
